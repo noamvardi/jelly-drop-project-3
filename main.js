@@ -1,0 +1,266 @@
+// Jelly Drop - mechanic prototype (Phaser 3)
+// Mechanics under test: moving through a large maze + picking up items.
+// Controls: WASD / Arrow keys to move, E to pick up a nearby item, F to toggle fog of war.
+
+// ---------- Tweakables ----------
+const SEED = 1701;           // change for a different (but repeatable) maze
+const MAZE_CELLS_W = 15;     // maze size in cells
+const MAZE_CELLS_H = 15;
+const CORRIDOR_TILES = 3;    // corridor width, in tiles
+const WALL_TILES = 1;        // wall thickness, in tiles
+const TILE = 32;             // pixels per tile
+const PLAYER_RADIUS = 12;
+const PLAYER_SPEED = 220;    // pixels / second
+const ITEM_COUNT = 20;
+const PICKUP_RANGE = 48;     // pixels from player centre to item centre
+
+// Fog of war: walls block line of sight. Never-seen areas are black,
+// previously-seen areas are dimmed, what you can see right now is clear.
+const FOG_ENABLED = true;    // F toggles it at runtime
+const VISION_RADIUS = 260;   // pixels
+const FOG_CELL = 16;         // fog resolution in pixels (must divide TILE)
+const FOG_RAYS = 360;        // more rays = fewer gaps at long range
+const FOG_EXPLORED_ALPHA = 0.65;
+
+const COLORS = {
+  floor:     0x29233f,
+  wall:      0x4073f2,
+  player:    0xff59b3,
+  highlight: 0xffffff,       // outline on the item E would pick up
+  items:     [0xffd91a, 0x33fff2, 0x33f259, 0xff8c1a, 0xb366ff],
+};
+
+// ---------- Maze generation (recursive backtracker, seeded) ----------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Returns a tile grid: true = wall, false = floor.
+function generateMaze(rand) {
+  const step = CORRIDOR_TILES + WALL_TILES;
+  const W = MAZE_CELLS_W * step + WALL_TILES;
+  const H = MAZE_CELLS_H * step + WALL_TILES;
+  const grid = Array.from({ length: H }, () => Array(W).fill(true));
+  const carve = (x0, y0, w, h) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) grid[y][x] = false;
+  };
+  const cellX = (cx) => WALL_TILES + cx * step;
+  const cellY = (cy) => WALL_TILES + cy * step;
+
+  const visited = Array.from({ length: MAZE_CELLS_H }, () => Array(MAZE_CELLS_W).fill(false));
+  const stack = [[0, 0]];
+  visited[0][0] = true;
+  carve(cellX(0), cellY(0), CORRIDOR_TILES, CORRIDOR_TILES);
+
+  while (stack.length) {
+    const [cx, cy] = stack[stack.length - 1];
+    const options = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dy]) => [cx + dx, cy + dy, dx, dy])
+      .filter(([nx, ny]) => nx >= 0 && ny >= 0 && nx < MAZE_CELLS_W && ny < MAZE_CELLS_H && !visited[ny][nx]);
+    if (!options.length) { stack.pop(); continue; }
+    const [nx, ny, dx, dy] = options[Math.floor(rand() * options.length)];
+    visited[ny][nx] = true;
+    carve(cellX(nx), cellY(ny), CORRIDOR_TILES, CORRIDOR_TILES);
+    // knock out the wall between the two cells
+    if (dx) carve(dx > 0 ? cellX(cx) + CORRIDOR_TILES : cellX(nx) + CORRIDOR_TILES, cellY(cy), WALL_TILES, CORRIDOR_TILES);
+    else    carve(cellX(cx), dy > 0 ? cellY(cy) + CORRIDOR_TILES : cellY(ny) + CORRIDOR_TILES, CORRIDOR_TILES, WALL_TILES);
+    stack.push([nx, ny]);
+  }
+  return { grid, W, H, cellCenter: (cx, cy) => ({
+    x: (cellX(cx) + CORRIDOR_TILES / 2) * TILE,
+    y: (cellY(cy) + CORRIDOR_TILES / 2) * TILE,
+  }) };
+}
+
+// ---------- Scene ----------
+class MazeScene extends Phaser.Scene {
+  constructor() { super("maze"); }
+
+  create() {
+    const rand = mulberry32(SEED);
+    const maze = generateMaze(rand);
+    const worldW = maze.W * TILE, worldH = maze.H * TILE;
+
+    this.add.rectangle(0, 0, worldW, worldH, COLORS.floor).setOrigin(0);
+
+    // Walls: merge horizontal runs of wall tiles into single rectangles (fewer bodies).
+    this.walls = this.physics.add.staticGroup();
+    for (let y = 0; y < maze.H; y++) {
+      let x = 0;
+      while (x < maze.W) {
+        if (!maze.grid[y][x]) { x++; continue; }
+        const start = x;
+        while (x < maze.W && maze.grid[y][x]) x++;
+        const w = (x - start) * TILE;
+        this.walls.add(this.add.rectangle(start * TILE + w / 2, y * TILE + TILE / 2, w, TILE, COLORS.wall));
+      }
+    }
+
+    // Items: basic coloured shapes in random cells (never the start cell).
+    this.items = [];
+    const used = new Set(["0,0"]);
+    while (this.items.length < ITEM_COUNT) {
+      const cx = Math.floor(rand() * MAZE_CELLS_W), cy = Math.floor(rand() * MAZE_CELLS_H);
+      if (used.has(`${cx},${cy}`)) continue;
+      used.add(`${cx},${cy}`);
+      const { x, y } = maze.cellCenter(cx, cy);
+      const color = COLORS.items[this.items.length % COLORS.items.length];
+      const shape = this.items.length % 3;
+      const item = shape === 0 ? this.add.rectangle(x, y, 22, 22, color)
+                 : shape === 1 ? this.add.circle(x, y, 12, color)
+                 :               this.add.triangle(x, y, 0, 24, 12, 0, 24, 24, color);
+      this.items.push(item);
+    }
+
+    // Player: the jelly (pink circle)
+    const s = maze.cellCenter(0, 0);
+    this.player = this.add.circle(s.x, s.y, PLAYER_RADIUS, COLORS.player).setDepth(10);
+    this.physics.add.existing(this.player);
+    this.player.body.setCircle(PLAYER_RADIUS);
+    this.physics.add.collider(this.player, this.walls);
+
+    // Camera follows the player through the maze.
+    this.physics.world.setBounds(0, 0, worldW, worldH);
+    this.cameras.main.setBounds(0, 0, worldW, worldH);
+    this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
+
+    this.keys = this.input.keyboard.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,E,F");
+    this.target = null;
+
+    // Fog of war state, one entry per fog cell.
+    this.maze = maze;
+    this.fogW = Math.ceil(worldW / FOG_CELL);
+    this.fogH = Math.ceil(worldH / FOG_CELL);
+    this.explored = new Uint8Array(this.fogW * this.fogH);
+    this.visibleStamp = new Uint32Array(this.fogW * this.fogH);
+    this.fogFrame = 0;
+    this.fogOn = FOG_ENABLED;
+    this.fog = this.add.graphics().setDepth(20);
+  }
+
+  isWallTile(tx, ty) {
+    if (tx < 0 || ty < 0 || tx >= this.maze.W || ty >= this.maze.H) return true;
+    return this.maze.grid[ty][tx];
+  }
+
+  // Cast rays from the player through the fog grid (DDA). Each ray stops after
+  // passing through the first wall tile it hits, so walls are revealed but
+  // nothing behind them is.
+  computeVisibility() {
+    const F = FOG_CELL, px = this.player.x, py = this.player.y;
+    const stamp = ++this.fogFrame;
+    const seenWalls = new Set();
+    for (let i = 0; i < FOG_RAYS; i++) {
+      const a = (i / FOG_RAYS) * Math.PI * 2;
+      const dx = Math.cos(a), dy = Math.sin(a);
+      let cx = Math.floor(px / F), cy = Math.floor(py / F);
+      const stepX = dx > 0 ? 1 : -1, stepY = dy > 0 ? 1 : -1;
+      const tDeltaX = dx !== 0 ? F / Math.abs(dx) : Infinity;
+      const tDeltaY = dy !== 0 ? F / Math.abs(dy) : Infinity;
+      let tMaxX = dx !== 0 ? (dx > 0 ? (cx + 1) * F - px : px - cx * F) / Math.abs(dx) : Infinity;
+      let tMaxY = dy !== 0 ? (dy > 0 ? (cy + 1) * F - py : py - cy * F) / Math.abs(dy) : Infinity;
+      let t = 0, hitTile = null;
+      while (t <= VISION_RADIUS) {
+        if (cx < 0 || cy < 0 || cx >= this.fogW || cy >= this.fogH) break;
+        const tx = Math.floor((cx * F) / TILE), ty = Math.floor((cy * F) / TILE);
+        const wall = this.isWallTile(tx, ty);
+        if (hitTile && (!wall || tx !== hitTile[0] || ty !== hitTile[1])) break;
+        const idx = cy * this.fogW + cx;
+        this.visibleStamp[idx] = stamp;
+        this.explored[idx] = 1;
+        if (wall && !hitTile) { hitTile = [tx, ty]; seenWalls.add(ty * this.maze.W + tx); }
+        if (tMaxX < tMaxY) { t = tMaxX; tMaxX += tDeltaX; cx += stepX; }
+        else               { t = tMaxY; tMaxY += tDeltaY; cy += stepY; }
+      }
+    }
+    // Reveal every seen wall tile in full, so wall faces don't look speckled.
+    const per = TILE / F;
+    for (const key of seenWalls) {
+      const tx = key % this.maze.W, ty = Math.floor(key / this.maze.W);
+      for (let oy = 0; oy < per; oy++) for (let ox = 0; ox < per; ox++) {
+        const idx = (ty * per + oy) * this.fogW + tx * per + ox;
+        this.visibleStamp[idx] = stamp;
+        this.explored[idx] = 1;
+      }
+    }
+  }
+
+  drawFog() {
+    this.fog.clear();
+    if (!this.fogOn) return;
+    const F = FOG_CELL, view = this.cameras.main.worldView, stamp = this.fogFrame;
+    const x0 = Math.max(0, Math.floor(view.x / F) - 1), x1 = Math.min(this.fogW, Math.ceil(view.right / F) + 1);
+    const y0 = Math.max(0, Math.floor(view.y / F) - 1), y1 = Math.min(this.fogH, Math.ceil(view.bottom / F) + 1);
+    // Two passes (unexplored, then explored-but-not-visible), merging horizontal runs.
+    for (const [alpha, want] of [[1, 0], [FOG_EXPLORED_ALPHA, 1]]) {
+      this.fog.fillStyle(0x000000, alpha);
+      for (let y = y0; y < y1; y++) {
+        let x = x0;
+        while (x < x1) {
+          const i = y * this.fogW + x;
+          if (this.visibleStamp[i] === stamp || this.explored[i] !== want) { x++; continue; }
+          const start = x;
+          while (x < x1) {
+            const j = y * this.fogW + x;
+            if (this.visibleStamp[j] === stamp || this.explored[j] !== want) break;
+            x++;
+          }
+          this.fog.fillRect(start * F, y * F, (x - start) * F, F);
+        }
+      }
+    }
+  }
+
+  nearestItemInRange() {
+    let best = null, bestD = PICKUP_RANGE;
+    for (const it of this.items) {
+      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, it.x, it.y);
+      if (d <= bestD) { best = it; bestD = d; }
+    }
+    return best;
+  }
+
+  update() {
+    const k = this.keys;
+    let vx = 0, vy = 0;
+    if (k.A.isDown || k.LEFT.isDown) vx -= 1;
+    if (k.D.isDown || k.RIGHT.isDown) vx += 1;
+    if (k.W.isDown || k.UP.isDown) vy -= 1;
+    if (k.S.isDown || k.DOWN.isDown) vy += 1;
+    const v = new Phaser.Math.Vector2(vx, vy).normalize().scale(PLAYER_SPEED);
+    this.player.body.setVelocity(v.x, v.y);
+
+    // Outline the item that E would pick up.
+    const near = this.nearestItemInRange();
+    if (near !== this.target) {
+      if (this.target) this.target.setStrokeStyle();
+      if (near) near.setStrokeStyle(3, COLORS.highlight);
+      this.target = near;
+    }
+
+    if (near && Phaser.Input.Keyboard.JustDown(k.E)) {
+      this.items.splice(this.items.indexOf(near), 1);
+      near.destroy();
+      this.target = null;
+    }
+
+    if (Phaser.Input.Keyboard.JustDown(k.F)) this.fogOn = !this.fogOn;
+    this.computeVisibility();
+    this.drawFog();
+  }
+}
+
+window.game = new Phaser.Game({ // exposed on window for console debugging
+  type: Phaser.AUTO,
+  width: 800,
+  height: 600,
+  backgroundColor: COLORS.wall,
+  physics: { default: "arcade", arcade: { debug: false } },
+  scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+  scene: MazeScene,
+});
