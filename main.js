@@ -1,6 +1,7 @@
 // Jelly Drop - mechanic prototype (Phaser 3)
 // Mechanics under test: moving through a large maze + picking up items.
-// Controls: WASD / Arrow keys to move, E to pick up a nearby item, F to toggle fog of war.
+// Controls: WASD / Arrow keys to move, E to pick up a nearby item, F to toggle fog of war,
+//           Space to shoot in the direction you last moved.
 
 // ---------- Tweakables ----------
 const SEED = 1701;           // change for a different (but repeatable) maze
@@ -13,6 +14,13 @@ const PLAYER_RADIUS = 12;
 const PLAYER_SPEED = 220;    // pixels / second
 const ITEM_COUNT = 20;
 const PICKUP_RANGE = 48;     // pixels from player centre to item centre
+
+// Shooting
+const BULLET_SPEED = 520;    // pixels / second
+const BULLET_RADIUS = 5;
+const BULLET_LIFETIME = 900; // ms before a shot fizzles out if it hits nothing
+const FIRE_COOLDOWN = 180;   // ms between shots while Space is held
+const ITEM_HIT_RADIUS = 12;  // how close (px) a bullet must get to an item's centre to destroy it
 
 // Fog of war: walls block line of sight. Never-seen areas are black,
 // previously-seen areas are dimmed, what you can see right now is clear.
@@ -27,6 +35,7 @@ const COLORS = {
   wall:      0x4073f2,
   player:    0xff59b3,
   highlight: 0xffffff,       // outline on the item E would pick up
+  bullet:    0xffc2e6,
   items:     [0xffd91a, 0x33fff2, 0x33f259, 0xff8c1a, 0xb366ff],
 };
 
@@ -129,8 +138,14 @@ class MazeScene extends Phaser.Scene {
     this.cameras.main.setBounds(0, 0, worldW, worldH);
     this.cameras.main.startFollow(this.player, true, 0.15, 0.15);
 
-    this.keys = this.input.keyboard.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,E,F");
+    this.keys = this.input.keyboard.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,E,F,SPACE");
     this.target = null;
+
+    // Shooting: bullets travel in the last direction moved and vanish on walls.
+    this.facing = new Phaser.Math.Vector2(1, 0);
+    this.lastShot = -Infinity;
+    this.bullets = this.physics.add.group();
+    this.physics.add.collider(this.bullets, this.walls, (bullet) => bullet.destroy());
 
     // Fog of war state, one entry per fog cell.
     this.maze = maze;
@@ -225,7 +240,28 @@ class MazeScene extends Phaser.Scene {
     return best;
   }
 
-  update() {
+  // Shared by picking up (E) and shooting: take an item out of the world.
+  removeItem(item) {
+    this.items.splice(this.items.indexOf(item), 1);
+    if (this.target === item) this.target = null;
+    item.destroy();
+  }
+
+  shoot() {
+    const dir = this.facing;
+    const offset = PLAYER_RADIUS + BULLET_RADIUS + 2; // spawn just outside the jelly
+    const bullet = this.add.circle(
+      this.player.x + dir.x * offset,
+      this.player.y + dir.y * offset,
+      BULLET_RADIUS, COLORS.bullet,
+    ).setDepth(9);
+    this.bullets.add(bullet);            // adding to the group gives it a physics body
+    bullet.body.setCircle(BULLET_RADIUS);
+    bullet.body.setVelocity(dir.x * BULLET_SPEED, dir.y * BULLET_SPEED);
+    this.time.delayedCall(BULLET_LIFETIME, () => { if (bullet.active) bullet.destroy(); });
+  }
+
+  update(time) {
     const k = this.keys;
     let vx = 0, vy = 0;
     if (k.A.isDown || k.LEFT.isDown) vx -= 1;
@@ -234,6 +270,13 @@ class MazeScene extends Phaser.Scene {
     if (k.S.isDown || k.DOWN.isDown) vy += 1;
     const v = new Phaser.Math.Vector2(vx, vy).normalize().scale(PLAYER_SPEED);
     this.player.body.setVelocity(v.x, v.y);
+    if (vx || vy) this.facing.set(vx, vy).normalize(); // remember aim when standing still
+
+    // Space: shoot (hold to keep firing at FIRE_COOLDOWN intervals).
+    if (k.SPACE.isDown && time - this.lastShot >= FIRE_COOLDOWN) {
+      this.shoot();
+      this.lastShot = time;
+    }
 
     // Outline the item that E would pick up.
     const near = this.nearestItemInRange();
@@ -243,10 +286,16 @@ class MazeScene extends Phaser.Scene {
       this.target = near;
     }
 
-    if (near && Phaser.Input.Keyboard.JustDown(k.E)) {
-      this.items.splice(this.items.indexOf(near), 1);
-      near.destroy();
-      this.target = null;
+    if (near && Phaser.Input.Keyboard.JustDown(k.E)) this.removeItem(near);
+
+    // Bullets destroy any treasure they touch (and are used up doing it).
+    for (const bullet of this.bullets.getChildren().slice()) {
+      const hit = this.items.find((it) =>
+        Phaser.Math.Distance.Between(bullet.x, bullet.y, it.x, it.y) <= ITEM_HIT_RADIUS + BULLET_RADIUS);
+      if (hit) {
+        this.removeItem(hit);
+        bullet.destroy();
+      }
     }
 
     if (Phaser.Input.Keyboard.JustDown(k.F)) this.fogOn = !this.fogOn;
