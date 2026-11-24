@@ -15,6 +15,18 @@ const PLAYER_SPEED = 220;    // pixels / second
 const ITEM_COUNT = 20;
 const PICKUP_RANGE = 48;     // pixels from player centre to item centre
 
+// Monster
+const MONSTER_COUNT = 5;
+const MONSTER_SPEED = 65;
+const MONSTER_RADIUS = 13;
+const MONSTER_COLOR = 0xff3333;
+
+// Monster Damage and Player Health
+const PLAYER_HEALTH = 100;
+const MONSTER_DAMAGE = 10;
+const DAMAGE_COOLDOWN = 1000; // 1 second
+const ATTACK_RANGE = 25;
+
 // Shooting
 const BULLET_SPEED = 520;    // pixels / second
 const BULLET_RADIUS = 5;
@@ -132,6 +144,38 @@ class MazeScene extends Phaser.Scene {
     this.physics.add.existing(this.player);
     this.player.body.setCircle(PLAYER_RADIUS);
     this.physics.add.collider(this.player, this.walls);
+    this.health = PLAYER_HEALTH;
+    this.lastDamage = 0;
+    this.healthText = this.add.text(
+      20, 20,
+      "Health: 100",
+      {
+        fontSize: "22px",
+        color: "#ffffff",
+        fontStyle: "bold"
+      }
+    ).setScrollFactor(0).setDepth(100);
+
+    // Monsters
+    this.monsters = this.physics.add.group();
+
+    for (let i = 0; i < MONSTER_COUNT; i++) {
+      let cx, cy;
+      do {
+        cx = Math.floor(rand() * MAZE_CELLS_W);
+        cy = Math.floor(rand() * MAZE_CELLS_H);
+      } while (cx === 0 && cy === 0);
+
+      const p = maze.cellCenter(cx, cy);
+      const monster = this.add.circle(
+        p.x, p.y, MONSTER_RADIUS, MONSTER_COLOR
+      );
+
+      this.physics.add.existing(monster);
+      monster.body.setCircle(MONSTER_RADIUS);
+      this.monsters.add(monster);
+      this.physics.add.collider(monster, this.walls);
+    }
 
     // Camera follows the player through the maze.
     this.physics.world.setBounds(0, 0, worldW, worldH);
@@ -272,6 +316,57 @@ class MazeScene extends Phaser.Scene {
     this.player.body.setVelocity(v.x, v.y);
     if (vx || vy) this.facing.set(vx, vy).normalize(); // remember aim when standing still
 
+    // Monsters chase the player
+    for (const monster of this.monsters.getChildren()) {
+      this.physics.moveToObject(
+        monster, this.player, MONSTER_SPEED
+      );
+    }
+
+    // Monsters attack player when close enough
+    for (const monster of this.monsters.getChildren()) {
+      const distance = Phaser.Math.Distance.Between(
+        monster.x, monster.y,
+        this.player.x, this.player.y
+      );
+
+      if (
+        distance <= ATTACK_RANGE &&
+        time - this.lastDamage >= DAMAGE_COOLDOWN
+      ) {
+        this.health -= MONSTER_DAMAGE;
+        this.healthText.setText("Health: " + this.health);
+        this.lastDamage = time;
+
+        // Flash player red when damaged
+        this.player.setFillStyle(0xff0000);
+
+        this.time.delayedCall(200, () => {
+          if (this.player.active) {
+            this.player.setFillStyle(COLORS.player);
+          }
+        });
+
+        console.log("Player health:", this.health);
+
+        // Game over
+        if (this.health <= 0) {
+          this.health = 0;
+          this.physics.pause();
+          this.add.text(
+            400, 300,
+            "GAME OVER",
+            {
+              fontSize: "48px",
+              color: "#ff0000",
+              fontStyle: "bold"
+            }
+          ).setOrigin(0.5).setScrollFactor(0).setDepth(100);
+          return;
+        }
+      }
+    }
+
     // Space: shoot (hold to keep firing at FIRE_COOLDOWN intervals).
     if (k.SPACE.isDown && time - this.lastShot >= FIRE_COOLDOWN) {
       this.shoot();
@@ -294,6 +389,19 @@ class MazeScene extends Phaser.Scene {
         Phaser.Math.Distance.Between(bullet.x, bullet.y, it.x, it.y) <= ITEM_HIT_RADIUS + BULLET_RADIUS);
       if (hit) {
         this.removeItem(hit);
+        bullet.destroy();
+      }
+    }
+
+    // Bullets destroy monsters they touch.
+    for (const bullet of this.bullets.getChildren().slice()) {
+      const hit = this.monsters.getChildren().find((monster) =>
+        Phaser.Math.Distance.Between(
+          bullet.x, bullet.y, monster.x, monster.y
+        ) <= MONSTER_RADIUS + BULLET_RADIUS
+      );
+      if (hit) {
+        hit.destroy();
         bullet.destroy();
       }
     }
