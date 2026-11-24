@@ -16,8 +16,9 @@ const ITEM_COUNT = 20;
 const PICKUP_RANGE = 48;     // pixels from player centre to item centre
 
 // Monster
-const MONSTER_COUNT = 5;
-const MONSTER_SPEED = 65;
+const MONSTER_COUNT = Math.floor(Math.random() * 16) + 5;
+const MONSTER_MIN_SPEED = 65;
+const MONSTER_MAX_SPEED = 100;
 const MONSTER_RADIUS = 13;
 const MONSTER_COLOR = 0xff3333;
 
@@ -175,6 +176,11 @@ class MazeScene extends Phaser.Scene {
       monster.body.setCircle(MONSTER_RADIUS);
       this.monsters.add(monster);
       this.physics.add.collider(monster, this.walls);
+
+      monster.speed = Phaser.Math.Between(
+        MONSTER_MIN_SPEED,
+        MONSTER_MAX_SPEED
+      );
     }
 
     // Camera follows the player through the maze.
@@ -319,7 +325,7 @@ class MazeScene extends Phaser.Scene {
     // Monsters chase the player
     for (const monster of this.monsters.getChildren()) {
       this.physics.moveToObject(
-        monster, this.player, MONSTER_SPEED
+        monster, this.player, monster.speed
       );
     }
 
