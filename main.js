@@ -18,7 +18,7 @@ const PICKUP_RANGE = 48;     // pixels from player centre to item centre
 // Monster
 const MONSTER_COUNT = Math.floor(Math.random() * 16) + 5;
 const MONSTER_MIN_SPEED = 100;
-const MONSTER_MAX_SPEED = 200;
+const MONSTER_MAX_SPEED = 150;
 const MONSTER_RADIUS = 13;
 const MONSTER_COLOR = 0xff3333;
 
@@ -106,11 +106,14 @@ class MazeScene extends Phaser.Scene {
   preload(){
     this.load.image("catSitting", "assets/catSitting.png");
     this.load.image("catFood", "assets/catFood.png");
+    this.load.image("city", "assets/city.png");
+    this.load.image("city2", "assets/city2.png");
   }
   create() {
     const rand = mulberry32(SEED);
     const maze = generateMaze(rand);
     const worldW = maze.W * TILE, worldH = maze.H * TILE;
+    const wallTextures = ["city", "city2"];
 
     this.add.rectangle(0, 0, worldW, worldH, COLORS.floor).setOrigin(0);
 
@@ -123,12 +126,16 @@ class MazeScene extends Phaser.Scene {
         const start = x;
         while (x < maze.W && maze.grid[y][x]) x++;
         const w = (x - start) * TILE;
-        const wall = this.add.rectangle(
+        const texture = wallTextures[
+          Math.floor(rand() * wallTextures.length)
+        ];
+
+        const wall = this.add.tileSprite(
           start * TILE + w / 2,
           y * TILE + TILE / 2,
           w,
           TILE,
-          COLORS.wall
+          texture
         );
 
         this.walls.add(wall);
