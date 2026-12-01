@@ -204,6 +204,18 @@ class MazeScene extends Phaser.Scene {
       }
     ).setScrollFactor(0).setDepth(100);
 
+    // Collected counter (top right)
+    this.collected = 0;
+    this.collectedText = this.add.text(
+      780, 20,
+      "Collected: 0",
+      {
+        fontSize: "22px",
+        color: "#ffffff",
+        fontStyle: "bold"
+      }
+    ).setOrigin(1, 0).setScrollFactor(0).setDepth(100);
+
     // Monsters
     this.monsters = this.physics.add.group();
 
@@ -450,7 +462,11 @@ class MazeScene extends Phaser.Scene {
       this.target = near;
     }
 
-    if (near && Phaser.Input.Keyboard.JustDown(k.E)) this.removeItem(near);
+    if (near && Phaser.Input.Keyboard.JustDown(k.E)) {
+      this.removeItem(near);
+      this.collected++;
+      this.collectedText.setText("Collected: " + this.collected);
+    }
 
     // Bullets destroy any treasure they touch (and are used up doing it).
     for (const bullet of this.bullets.getChildren().slice()) {
