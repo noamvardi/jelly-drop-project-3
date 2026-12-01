@@ -11,6 +11,17 @@
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
 </head>
 <body>
+  <script>
+    // Opened by double-clicking index.html? Browsers block Phaser from loading
+    // images from file:// pages, so point people at the launchers instead.
+    if (location.protocol === "file:") {
+      document.body.innerHTML =
+        '<div style="color:#fff;font:18px/1.5 Arial,sans-serif;text-align:center;max-width:520px;padding:16px">' +
+        '<b>Images can\'t load when index.html is opened directly.</b><br>' +
+        'Start the game by double-clicking <b>run.command</b> in this folder instead.</div>';
+      throw new Error("Jelly Drop must be served over http - use run.command");
+    }
+  </script>
   <script src="main.js"></script>
 </body>
 </html>

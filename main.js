@@ -1,7 +1,7 @@
 // Jelly Drop - mechanic prototype (Phaser 3)
 // Mechanics under test: moving through a large maze + picking up items.
 // Controls: WASD / Arrow keys to move, E to pick up a nearby item, F to toggle fog of war,
-//           Space to shoot in the direction you last moved.
+//           mouse to aim, left click (or Space) to shoot - hold to keep firing.
 
 // ---------- Tweakables ----------
 const SEED = 1701;           // change for a different (but repeatable) maze
@@ -32,8 +32,14 @@ const ATTACK_RANGE = 25;
 const BULLET_SPEED = 520;    // pixels / second
 const BULLET_RADIUS = 5;
 const BULLET_LIFETIME = 900; // ms before a shot fizzles out if it hits nothing
-const FIRE_COOLDOWN = 180;   // ms between shots while Space is held
+const FIRE_COOLDOWN = 180;   // ms between shots while the button is held
 const ITEM_HIT_RADIUS = 12;  // how close (px) a bullet must get to an item's centre to destroy it
+
+// Aiming (mouse)
+const AIM_LINE_MAX = 300;    // px: how far the dotted aim guide reaches
+const AIM_DOT_SPACING = 12;  // px between aim guide dots
+const AIM_PIXEL = 4;         // aim guide is drawn as chunky squares snapped to this grid
+const RECOIL_KICK = 5;       // px the jelly's nozzle pulls back per shot
 
 // Fog of war: walls block line of sight. Never-seen areas are black,
 // previously-seen areas are dimmed, what you can see right now is clear.
@@ -49,6 +55,10 @@ const COLORS = {
   player:    0xff59b3,
   highlight: 0xffffff,       // outline on the item E would pick up
   bullet:    0xffc2e6,
+  nozzle:    0xc2307f,       // darker pink spout on the jelly that points at the mouse
+  impact:    0xffffff,       // ring + sparks where a shot lands
+  crosshair: 0xffffff,
+  aim:       0xeef0ff,       // white-ish pixel aim guide
   items:     [0xffd91a, 0x33fff2, 0x33f259, 0xff8c1a, 0xb366ff],
 };
 
@@ -250,11 +260,27 @@ class MazeScene extends Phaser.Scene {
     this.keys = this.input.keyboard.addKeys("W,A,S,D,UP,DOWN,LEFT,RIGHT,E,F,SPACE");
     this.target = null;
 
-    // Shooting: bullets travel in the last direction moved and vanish on walls.
-    this.facing = new Phaser.Math.Vector2(1, 0);
+    // Shooting: bullets fly toward the mouse and spark out on walls.
+    this.aim = new Phaser.Math.Vector2(1, 0);
     this.lastShot = -Infinity;
+    this.recoil = 0;
     this.bullets = this.physics.add.group();
-    this.physics.add.collider(this.bullets, this.walls, (bullet) => bullet.destroy());
+    this.physics.add.collider(this.bullets, this.walls, (bullet) => this.hitWall(bullet));
+
+    // Aim visuals: a nozzle on the jelly, a dotted guide that stops at walls,
+    // and a crosshair in place of the mouse cursor.
+    this.nozzle = this.add.circle(this.player.x, this.player.y, 5, COLORS.nozzle).setDepth(11);
+    this.aimLine = this.add.graphics().setDepth(9);
+    this.crosshair = this.add.container(0, 0, [
+      this.add.circle(0, 0, 10).setStrokeStyle(2, COLORS.crosshair, 0.9),
+      this.add.rectangle(0, -14, 2, 5, COLORS.crosshair, 0.9),
+      this.add.rectangle(0, 14, 2, 5, COLORS.crosshair, 0.9),
+      this.add.rectangle(-14, 0, 5, 2, COLORS.crosshair, 0.9),
+      this.add.rectangle(14, 0, 5, 2, COLORS.crosshair, 0.9),
+      this.add.circle(0, 0, 2.5, COLORS.player),
+    ]).setScrollFactor(0).setDepth(95);
+    this.input.setDefaultCursor("none");
+    this.input.mouse.disableContextMenu();
 
     // Fog of war state, one entry per fog cell.
     this.maze = maze;
@@ -356,18 +382,113 @@ class MazeScene extends Phaser.Scene {
     item.destroy();
   }
 
+  // Distance (px) from a point along a direction to the first wall tile, capped at max.
+  wallDistance(px, py, dx, dy, max) {
+    let tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+    const stepX = dx > 0 ? 1 : -1, stepY = dy > 0 ? 1 : -1;
+    const tDeltaX = dx !== 0 ? TILE / Math.abs(dx) : Infinity;
+    const tDeltaY = dy !== 0 ? TILE / Math.abs(dy) : Infinity;
+    let tMaxX = dx !== 0 ? (dx > 0 ? (tx + 1) * TILE - px : px - tx * TILE) / Math.abs(dx) : Infinity;
+    let tMaxY = dy !== 0 ? (dy > 0 ? (ty + 1) * TILE - py : py - ty * TILE) / Math.abs(dy) : Infinity;
+    let t = 0;
+    while (t < max) {
+      if (tMaxX < tMaxY) { t = tMaxX; tMaxX += tDeltaX; tx += stepX; }
+      else               { t = tMaxY; tMaxY += tDeltaY; ty += stepY; }
+      if (this.isWallTile(tx, ty)) return Math.min(t, max);
+    }
+    return max;
+  }
+
+  updateAim() {
+    const p = this.input.activePointer;
+    this.crosshair.setPosition(p.x, p.y);
+    const world = this.cameras.main.getWorldPoint(p.x, p.y);
+    const dx = world.x - this.player.x, dy = world.y - this.player.y;
+    const mouseDist = Math.hypot(dx, dy);
+    if (mouseDist > 1) this.aim.set(dx / mouseDist, dy / mouseDist);
+    const a = this.aim;
+
+    // Nozzle sits on the jelly's edge, pulled back briefly after each shot.
+    this.recoil *= 0.75;
+    const nozzleDist = PLAYER_RADIUS - 2 - this.recoil;
+    this.nozzle.setPosition(this.player.x + a.x * nozzleDist, this.player.y + a.y * nozzleDist);
+
+    // Pixel guide: chunky squares snapped to an AIM_PIXEL grid, fading in hard
+    // steps with distance. Stops at the cursor or the first wall.
+    const P = AIM_PIXEL;
+    const snap = (v) => Math.floor(v / P) * P;
+    const start = PLAYER_RADIUS + 8;
+    const wallDist = this.wallDistance(this.player.x, this.player.y, a.x, a.y, AIM_LINE_MAX);
+    const end = Math.min(mouseDist, wallDist, AIM_LINE_MAX);
+    this.aimLine.clear();
+    for (let d = start; d < end; d += AIM_DOT_SPACING) {
+      const f = 1 - (d - start) / (AIM_LINE_MAX - start);
+      const alpha = f > 0.66 ? 0.9 : f > 0.33 ? 0.6 : 0.3;
+      this.aimLine.fillStyle(COLORS.aim, alpha);
+      this.aimLine.fillRect(snap(this.player.x + a.x * d), snap(this.player.y + a.y * d), P, P);
+    }
+    // Where the shot will land if it hits a wall first: a pixel "+" marker.
+    if (wallDist <= mouseDist && wallDist < AIM_LINE_MAX) {
+      const hx = snap(this.player.x + a.x * wallDist), hy = snap(this.player.y + a.y * wallDist);
+      this.aimLine.fillStyle(COLORS.aim, 0.95);
+      for (const [ox, oy] of [[0, 0], [-P, 0], [P, 0], [0, -P], [0, P]]) {
+        this.aimLine.fillRect(hx + ox, hy + oy, P, P);
+      }
+    }
+  }
+
   shoot() {
-    const dir = this.facing;
+    const dir = this.aim;
     const offset = PLAYER_RADIUS + BULLET_RADIUS + 2; // spawn just outside the jelly
-    const bullet = this.add.circle(
-      this.player.x + dir.x * offset,
-      this.player.y + dir.y * offset,
-      BULLET_RADIUS, COLORS.bullet,
-    ).setDepth(9);
+    const sx = this.player.x + dir.x * offset, sy = this.player.y + dir.y * offset;
+
+    // Shot: an ellipse stretched along its flight direction.
+    const bullet = this.add.ellipse(sx, sy, BULLET_RADIUS * 3, BULLET_RADIUS * 1.6, COLORS.bullet)
+      .setDepth(9).setRotation(Math.atan2(dir.y, dir.x));
     this.bullets.add(bullet);            // adding to the group gives it a physics body
-    bullet.body.setCircle(BULLET_RADIUS);
+    bullet.body.setCircle(BULLET_RADIUS,
+      bullet.width / 2 - BULLET_RADIUS, bullet.height / 2 - BULLET_RADIUS);
     bullet.body.setVelocity(dir.x * BULLET_SPEED, dir.y * BULLET_SPEED);
     this.time.delayedCall(BULLET_LIFETIME, () => { if (bullet.active) bullet.destroy(); });
+
+    // Feedback: nozzle recoil, muzzle puff, crosshair kick, tiny camera shake.
+    this.recoil = RECOIL_KICK;
+    const puff = this.add.circle(sx, sy, 4, 0xffffff, 0.9).setDepth(12);
+    this.tweens.add({ targets: puff, scale: 2.4, alpha: 0, duration: 120, onComplete: () => puff.destroy() });
+    this.tweens.killTweensOf(this.crosshair);
+    this.crosshair.setScale(1.35);
+    this.tweens.add({ targets: this.crosshair, scale: 1, duration: 90, ease: "Quad.easeOut" });
+    this.cameras.main.shake(50, 0.0015);
+  }
+
+  // Short-lived hit effect: an expanding ring plus a few sparks, biased toward
+  // (nx, ny) if given. Leaves nothing behind.
+  impactBurst(x, y, nx = 0, ny = 0, color = COLORS.impact) {
+    const ring = this.add.circle(x, y, 4).setStrokeStyle(2, color, 0.9).setDepth(12);
+    this.tweens.add({ targets: ring, scale: 2.5, alpha: 0, duration: 160, onComplete: () => ring.destroy() });
+    for (let i = 0; i < 4; i++) {
+      const ang = (nx || ny)
+        ? Math.atan2(ny, nx) + Phaser.Math.FloatBetween(-1.1, 1.1)
+        : Phaser.Math.FloatBetween(0, Math.PI * 2);
+      const dist = Phaser.Math.Between(10, 20);
+      const spark = this.add.rectangle(x, y, 6, 2, color).setRotation(ang).setDepth(12);
+      this.tweens.add({
+        targets: spark, x: x + Math.cos(ang) * dist, y: y + Math.sin(ang) * dist,
+        alpha: 0, scaleX: 0.3, duration: 180, ease: "Quad.easeOut", onComplete: () => spark.destroy(),
+      });
+    }
+  }
+
+  // A bullet hit a wall: burst on the wall face, pointing back out of the wall.
+  hitWall(bullet) {
+    const b = bullet.body;
+    let x = bullet.x, y = bullet.y, nx = 0, ny = 0;
+    if (b.blocked.left || b.touching.left)        { nx = 1;  x = b.left; }
+    else if (b.blocked.right || b.touching.right) { nx = -1; x = b.right; }
+    else if (b.blocked.up || b.touching.up)       { ny = 1;  y = b.top; }
+    else if (b.blocked.down || b.touching.down)   { ny = -1; y = b.bottom; }
+    bullet.destroy();
+    this.impactBurst(x, y, nx, ny);
   }
 
   update(time) {
@@ -379,7 +500,7 @@ class MazeScene extends Phaser.Scene {
     if (k.S.isDown || k.DOWN.isDown) vy += 1;
     const v = new Phaser.Math.Vector2(vx, vy).normalize().scale(PLAYER_SPEED);
     this.player.body.setVelocity(v.x, v.y);
-    if (vx || vy) this.facing.set(vx, vy).normalize(); // remember aim when standing still
+    this.updateAim();
 
     // Monsters chase the player
     for (const monster of this.monsters.getChildren()) {
@@ -432,8 +553,9 @@ class MazeScene extends Phaser.Scene {
       }
     }
 
-    // Space: shoot (hold to keep firing at FIRE_COOLDOWN intervals).
-    if (k.SPACE.isDown && time - this.lastShot >= FIRE_COOLDOWN) {
+    // Left click or Space: shoot toward the mouse (hold to keep firing at FIRE_COOLDOWN intervals).
+    const firing = this.input.activePointer.leftButtonDown() || k.SPACE.isDown;
+    if (firing && this.health > 0 && time - this.lastShot >= FIRE_COOLDOWN) {
       this.shoot();
       this.lastShot = time;
     }
@@ -473,6 +595,7 @@ class MazeScene extends Phaser.Scene {
       const hit = this.items.find((it) =>
         Phaser.Math.Distance.Between(bullet.x, bullet.y, it.x, it.y) <= ITEM_HIT_RADIUS + BULLET_RADIUS);
       if (hit) {
+        this.impactBurst(hit.x, hit.y, 0, 0, hit.fillColor);
         this.removeItem(hit);
         bullet.destroy();
       }
@@ -486,6 +609,7 @@ class MazeScene extends Phaser.Scene {
         ) <= MONSTER_RADIUS + BULLET_RADIUS
       );
       if (hit) {
+        this.impactBurst(hit.x, hit.y, 0, 0, MONSTER_COLOR);
         hit.destroy();
         bullet.destroy();
       }
