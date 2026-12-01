@@ -17,8 +17,8 @@ const PICKUP_RANGE = 48;     // pixels from player centre to item centre
 
 // Monster
 const MONSTER_COUNT = Math.floor(Math.random() * 16) + 5;
-const MONSTER_MIN_SPEED = 65;
-const MONSTER_MAX_SPEED = 100;
+const MONSTER_MIN_SPEED = 100;
+const MONSTER_MAX_SPEED = 200;
 const MONSTER_RADIUS = 13;
 const MONSTER_COLOR = 0xff3333;
 
@@ -103,6 +103,10 @@ function generateMaze(rand) {
 class MazeScene extends Phaser.Scene {
   constructor() { super("maze"); }
 
+  preload(){
+    this.load.image("catSitting", "assets/catSitting.png");
+    this.load.image("catFood", "assets/catFood.png");
+  }
   create() {
     const rand = mulberry32(SEED);
     const maze = generateMaze(rand);
@@ -119,31 +123,67 @@ class MazeScene extends Phaser.Scene {
         const start = x;
         while (x < maze.W && maze.grid[y][x]) x++;
         const w = (x - start) * TILE;
-        this.walls.add(this.add.rectangle(start * TILE + w / 2, y * TILE + TILE / 2, w, TILE, COLORS.wall));
+        const wall = this.add.rectangle(
+          start * TILE + w / 2,
+          y * TILE + TILE / 2,
+          w,
+          TILE,
+          COLORS.wall
+        );
+
+        this.walls.add(wall);
+        wall.body.updateFromGameObject();
       }
     }
 
-    // Items: basic coloured shapes in random cells (never the start cell).
+    // Collectibles: cat food PNG images
     this.items = [];
     const used = new Set(["0,0"]);
+
     while (this.items.length < ITEM_COUNT) {
-      const cx = Math.floor(rand() * MAZE_CELLS_W), cy = Math.floor(rand() * MAZE_CELLS_H);
+      const cx = Math.floor(rand() * MAZE_CELLS_W);
+      const cy = Math.floor(rand() * MAZE_CELLS_H);
+
       if (used.has(`${cx},${cy}`)) continue;
       used.add(`${cx},${cy}`);
+
       const { x, y } = maze.cellCenter(cx, cy);
-      const color = COLORS.items[this.items.length % COLORS.items.length];
-      const shape = this.items.length % 3;
-      const item = shape === 0 ? this.add.rectangle(x, y, 22, 22, color)
-                 : shape === 1 ? this.add.circle(x, y, 12, color)
-                 :               this.add.triangle(x, y, 0, 24, 12, 0, 24, 24, color);
+      const item = this.add.image(x, y, "catFood");
+
+      item.setDisplaySize(50, 50);
+
+      // Remember original scale
+      item.originalScaleX = item.scaleX;
+      item.originalScaleY = item.scaleY;
+
       this.items.push(item);
     }
 
-    // Player: the jelly (pink circle)
+    // Player: cat sittingPNG image
     const s = maze.cellCenter(0, 0);
-    this.player = this.add.circle(s.x, s.y, PLAYER_RADIUS, COLORS.player).setDepth(10);
-    this.physics.add.existing(this.player);
+
+    this.player = this.physics.add.sprite(
+      s.x,
+      s.y,
+      "catSitting"
+    );
+
+    this.player.setDepth(10);
+
+    // Resize the image (adjust to your PNG)
+    this.player.setDisplaySize(50, 50);
+
+    // Player collision settings
     this.player.body.setCircle(PLAYER_RADIUS);
+    this.player.body.setOffset(
+      (this.player.width - PLAYER_RADIUS * 2) / 2,
+      (this.player.height - PLAYER_RADIUS * 2) / 2
+    );
+
+    this.player.body.setCollideWorldBounds(true);
+    this.player.body.setBounce(0);
+    this.player.body.setImmovable(false);
+
     this.physics.add.collider(this.player, this.walls);
     this.health = PLAYER_HEALTH;
     this.lastDamage = 0;
@@ -345,11 +385,11 @@ class MazeScene extends Phaser.Scene {
         this.lastDamage = time;
 
         // Flash player red when damaged
-        this.player.setFillStyle(0xff0000);
+        this.player.setTint(0xff0000);
 
         this.time.delayedCall(200, () => {
           if (this.player.active) {
-            this.player.setFillStyle(COLORS.player);
+            this.player.clearTint();
           }
         });
 
@@ -379,11 +419,27 @@ class MazeScene extends Phaser.Scene {
       this.lastShot = time;
     }
 
-    // Outline the item that E would pick up.
+    // Highlight the nearest collectible
     const near = this.nearestItemInRange();
+
     if (near !== this.target) {
-      if (this.target) this.target.setStrokeStyle();
-      if (near) near.setStrokeStyle(3, COLORS.highlight);
+
+      if (this.target) {
+        this.target.clearTint();
+        this.target.setScale(
+          this.target.originalScaleX,
+          this.target.originalScaleY
+        );
+      }
+
+      if (near) {
+        near.setTint(0xffff99);
+        near.setScale(
+          near.originalScaleX * 1.2,
+          near.originalScaleY * 1.2
+        );
+      }
+
       this.target = near;
     }
 
