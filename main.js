@@ -396,8 +396,11 @@ class MazeScene extends Phaser.Scene {
     this.input.setDefaultCursor("none");
     this.input.mouse.disableContextMenu();
     this.buildControlsMenu();
-    this.add.text(780, 580, "Esc: controls", { fontSize: "13px", color: "#ffffff" })
-      .setOrigin(1, 1).setAlpha(0.5).setScrollFactor(0).setDepth(100);
+    this.add.text(780, 580, "Press Esc for controls", {
+      fontSize: "18px", fontStyle: "bold", color: "#ffd24a",
+      stroke: "#000000", strokeThickness: 4,
+      backgroundColor: "rgba(26, 20, 46, 0.85)", padding: { x: 10, y: 6 },
+    }).setOrigin(1, 1).setScrollFactor(0).setDepth(100);
 
     // Fog of war state, one entry per fog cell.
     this.fogW = Math.ceil(worldW / FOG_CELL);
