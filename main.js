@@ -248,6 +248,8 @@ class MazeScene extends Phaser.Scene {
     this.load.image("fish", "assets/catFood.png"); // the fish pickup art
     this.load.image("city", "assets/city.png");
     this.load.image("city2", "assets/city2.png");
+    this.load.audio("shoot", "assets/SHOOT003.mp3");
+    this.load.audio("music", "assets/Chance is music PSG2.mp3");
   }
 
   create() {
@@ -410,6 +412,11 @@ class MazeScene extends Phaser.Scene {
     this.fogFrame = 0;
     this.fogOn = FOG_ENABLED;
     this.fog = this.add.graphics().setDepth(20);
+
+    // Background music (looping). stopAll first so R restarts don't stack copies.
+    this.sound.stopAll();
+    this.music = this.sound.add("music", { loop: true, volume: 0.15 });
+    this.music.play();
   }
 
   // ---------- Setup helpers ----------
@@ -772,8 +779,8 @@ class MazeScene extends Phaser.Scene {
     this.menu.setVisible(this.paused);
     this.crosshair.setVisible(!this.paused);
     this.input.setDefaultCursor(this.paused ? "default" : "none");
-    if (this.paused) { this.physics.pause(); this.tweens.pauseAll(); this.time.paused = true; }
-    else             { this.physics.resume(); this.tweens.resumeAll(); this.time.paused = false; }
+    if (this.paused) { this.physics.pause(); this.tweens.pauseAll(); this.time.paused = true; this.sound.pauseAll(); }
+    else             { this.physics.resume(); this.tweens.resumeAll(); this.time.paused = false; this.sound.resumeAll(); }
   }
 
   endGame(won) {
@@ -867,6 +874,8 @@ class MazeScene extends Phaser.Scene {
     this.crosshair.setScale(1.35);
     this.tweens.add({ targets: this.crosshair, scale: 1, duration: 90, ease: "Quad.easeOut" });
     this.cameras.main.shake(50, 0.0015);
+    // Shot sound, slightly varied in pitch so rapid fire doesn't sound robotic.
+    this.sound.play("shoot", { volume: 0.25, detune: Phaser.Math.Between(-100, 100) });
   }
 
   // Short-lived hit effect: an expanding ring plus a few sparks, biased toward
